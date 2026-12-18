@@ -1,0 +1,74 @@
+name: Lorenz audiovisual session
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Length of one orbit in seconds
+        type: choice
+        options: ['4', '6', '8']
+        default: '4'
+  push:
+    paths: ['.github/workflows/lorenz-session.yml']
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SECONDS_TO_RENDER: ${{ inputs.seconds || '4' }}
+    steps:
+      - name: Set the loop length and install media libraries
+        id: timing
+        run: |
+          set -euo pipefail
+          case "$SECONDS_TO_RENDER" in 4|6|8) ;; *) exit 2;; esac
+          echo "frames=$((30*SECONDS_TO_RENDER))" >> "$GITHUB_OUTPUT"
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y ffmpeg libasound2t64 libjack-jackd2-0 libxkbcommon0
+      - name: Render Lorenz audio with math-sonify 1.5.0
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 90 \
+            'https://github.com/Mattbusel/math-sonify/releases/download/v1.5.0/math-sonify-v1.5.0-x86_64-unknown-linux-gnu.tar.gz' -o app.tgz || \
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 90 \
+              -H 'Accept: application/octet-stream' 'https://api.github.com/repos/Mattbusel/math-sonify/releases/assets/609369801' -o app.tgz
+          echo 'cdc628b161208f1e1aff9292f1f467165d55dcd839c0c6bbc7eb46ebf3113061  app.tgz' | sha256sum -c -
+          mkdir synth
+          tar xzf app.tgz -C synth
+          synth=$(find synth -type f -name math-sonify -print -quit)
+          test -n "$synth"
+          chmod +x "$synth"
+          "$synth" --headless --attractor lorenz --duration "$SECONDS_TO_RENDER" --output lorenz.wav
+      - name: Render one orbit at 30 fps with Proof Engine
+        uses: Mattbusel/proof-engine@8b435a05e4482eb6a281a2c40a514b47c593fecf
+        id: orbit
+        with:
+          width: '1920'
+          frames: ${{ steps.timing.outputs.frames }}
+      - name: Mux and validate timing, frame count and audio
+        env:
+          VIDEO: ${{ steps.orbit.outputs.report }}
+        run: |
+          set -euo pipefail
+          end=$(awk -v s="$SECONDS_TO_RENDER" 'BEGIN{print s-0.05}')
+          ffmpeg -nostdin -v error -i "$VIDEO" -i lorenz.wav -map 0:v -map 1:a \
+            -c:v copy -c:a aac -b:a 192k -af "afade=t=in:d=0.05,afade=t=out:st=$end:d=0.05" \
+            -movflags +faststart lorenz-session.mp4
+          ffprobe -v error -show_streams -of json lorenz-session.mp4 > streams.json
+          jq -e --argjson t "$SECONDS_TO_RENDER" '
+            (.streams | length == 2) and
+            (.streams[0] | .codec_name=="h264" and .width==1920 and .height==1080 and (.nb_frames|tonumber)==($t*30)) and
+            (.streams[1] | .codec_name=="aac" and ((.duration|tonumber) > $t-0.05) and ((.duration|tonumber) < $t+0.05))' streams.json
+          ffmpeg -nostdin -i lorenz-session.mp4 -vn -af volumedetect -f null - 2> level.txt
+          awk '/max_volume:/ && $(NF-1)>-80 && $(NF-1)<=0 {found=1} END{exit !found}' level.txt
+          sha256sum lorenz.wav lorenz-session.mp4 > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lorenz-session
+          path: |
+            lorenz.wav
+            lorenz-session.mp4
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
