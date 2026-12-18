@@ -72,3 +72,31 @@ jobs:
             SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+  preview:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: render
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: lorenz-session
+          path: preview
+      - name: Publish the checked reference render once
+        working-directory: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          tag=lorenz-session-v1.5.0
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          cat > notes.md <<'NOTES'
+          A four-second Lorenz soundtrack and one matching camera orbit at 1920 × 1080, 30 fps. Import the MP4 in OBS as a looping Media Source or use the WAV stem in your DAW. The audio fades at both edges. The systems run independently and share a duration.
+
+          [Generate a 4, 6 or 8 second version](https://github.com/Mattbusel/math-sonify/actions/workflows/lorenz-session.yml) · [Render a silent orbit with Proof Engine](https://github.com/marketplace/actions/lorenz-vj-loop-renderer) · [Request a custom venue loop](mailto:mattbusel@gmail.com?subject=Math%20Sonify%20VJ%20loop)
+          NOTES
+          gh release create "$tag" lorenz-session.mp4 lorenz.wav SHA256SUMS --latest=false \
+            --title "Lorenz audiovisual loop for OBS and VJ software" --target "$GITHUB_SHA" --notes-file notes.md
